@@ -143,12 +143,75 @@ export class SpeechModule implements NimbiModule {
   async start(ctx: ModuleContext): Promise<void> {
     const tts: TtsService = ctx.services.get('tts');
     const synth = (l: SpeechLine) => tts.synth({ text: l.text, move: l.move, style: l.style });
-    ctx.services.provide('speech', createSpeech(this.mixer, synth, (m) => ctx.log.warn(m)));
+    const speech = createSpeech(this.mixer, synth, (m) => ctx.log.warn(m));
+    // what say is still synthesizing is not played once everything was stopped
+    let cleared = 0;
+    const service: SpeechService = {
+      get playing() {
+        return speech.playing;
+      },
+      take: (o) => speech.take(o),
+      duck: (db, ms) => speech.duck(db, ms),
+      restore: (ms) => speech.restore(ms),
+      finishCurrent: () => speech.finishCurrent(),
+      clear: () => {
+        cleared++;
+        speech.clear();
+      },
+    };
+    ctx.services.provide('speech', service);
     if (ctx.services.has('voice')) ctx.services.get('voice').setOutput(this.mixer);
     else ctx.log.info('speech: no voice driver, nothing is heard');
+
+    ctx.commands.register({
+      name: 'say',
+      usage: 'say [-n <times>] <text>',
+      summary: 'say a sentence as it is (-n: again and again, to compare the jitter)',
+      permission: 'control',
+      options: [{ name: 'times', short: 'n', value: true, summary: 'how many times (default 1, at most 10)' }],
+      run: async ({ args, opts, out }) => {
+        const text = args.join(' ').trim();
+        if (!text) throw new Error('wants something to say');
+        const n = opts.times === undefined ? 1 : Number(opts.times);
+        if (!Number.isInteger(n) || n < 1 || n > 10) throw new Error(`-n wants a whole number from 1 to 10, got "${String(opts.times)}"`);
+        const epoch = cleared;
+        for (let i = 0; i < n; i++) {
+          const t0 = performance.now();
+          const clip = await tts.synth({ text });
+          if (epoch !== cleared) return void out('(stopped)');
+          this.mixer.push(clip.pcm48kStereo);
+          out(`synthesis ${Math.round(performance.now() - t0)} ms, sound ${Math.round(clip.durationMs)} ms`);
+        }
+      },
+    });
+    ctx.commands.register({
+      name: 'tone',
+      summary: 'play a check beep (is the sound getting through?)',
+      permission: 'control',
+      run: ({ out }) => {
+        this.mixer.push(beepPcm(1500));
+        out('playing a check beep');
+      },
+    });
   }
 
   async stop(): Promise<void> {
     this.mixer.clear();
   }
+}
+
+/** A check beep: 660 Hz, 200 ms on and 300 ms off, with soft edges (no clicks). 48 kHz stereo. */
+export function beepPcm(totalMs: number, hz = 660): Buffer {
+  const samples = Math.round((RATE * totalMs) / 1000);
+  const buf = Buffer.alloc(samples * CHANNELS * 2);
+  for (let i = 0; i < samples; i++) {
+    const tMs = (i / RATE) * 1000;
+    const on = tMs % 500 < 200;
+    const edge = Math.min(tMs % 500, 200 - (tMs % 500)) / 10;
+    const amp = on ? 6000 * Math.max(0, Math.min(1, edge)) : 0;
+    const v = Math.round(Math.sin((2 * Math.PI * hz * i) / RATE) * amp);
+    buf.writeInt16LE(v, i * 4);
+    buf.writeInt16LE(v, i * 4 + 2);
+  }
+  return buf;
 }

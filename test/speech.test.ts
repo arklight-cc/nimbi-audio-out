@@ -143,4 +143,48 @@ describe('the speech module', () => {
     expect(take.lines[0]!.done).toBe(true);
     await k.stop();
   });
+
+  it('say speaks a sentence as it is, -n times; tone plays a beep; stopping drops what is not played yet', async () => {
+    const reqs: TtsRequest[] = [];
+    let slow: (() => void) | null = null;
+    const tts: NimbiModule = {
+      id: 'tts',
+      provides: ['tts'],
+      needs: [],
+      start: async (ctx) =>
+        ctx.services.provide('tts', {
+          name: 'fake',
+          synth: async (r) => {
+            reqs.push(r);
+            if (r.text === 'slow') await new Promise<void>((done) => (slow = done));
+            return clip(1);
+          },
+          listVoices: async () => [],
+        }),
+      stop: async () => {},
+    };
+    const k = new Kernel({ config: {}, dataRoot: mkdtempSync(join(tmpdir(), 'speech-')) });
+    const mod = new SpeechModule();
+    k.add(mod, tts);
+    await k.start();
+    const out: string[] = [];
+    const io = { out: (l: string) => out.push(l), err: (l: string) => out.push(`ERR ${l}`) };
+    const owner = { permissions: new Set(['control'] as const) };
+    expect(await k.commands.exec('say -n 3 hello there', owner, io)).toBe(0);
+    expect(reqs.map((r) => r.text)).toEqual(['hello there', 'hello there', 'hello there']);
+    expect(out.filter((l) => /^synthesis \d+ ms, sound 20 ms$/.test(l))).toHaveLength(3);
+    playOut(mod.mixer);
+    expect(await k.commands.exec('tone', owner, io)).toBe(0);
+    expect(mod.mixer.playing).toBe(true);
+    playOut(mod.mixer);
+    const said = k.commands.exec('say slow', owner, io);
+    await flush();
+    k.services.get('speech').clear();
+    slow!();
+    expect(await said).toBe(0);
+    expect(out.at(-1)).toBe('(stopped)');
+    expect(mod.mixer.playing).toBe(false);
+    expect(await k.commands.exec('say -n 0 x', owner, io)).toBe(1);
+    await k.stop();
+  });
 });
