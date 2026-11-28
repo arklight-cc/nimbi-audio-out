@@ -22,6 +22,8 @@ export class Mixer {
   private step = 0; // gain change per frame
   /** Called once when the first frame with sound is pulled. */
   onFirstAudioPulled: (() => void) | null = null;
+  /** Called when a sentence's first frame is pulled (sent out). */
+  onClipStart: ((id: number) => void) | null = null;
   /** Called when a sentence has been played to the end. */
   onClipDone: ((id: number) => void) | null = null;
 
@@ -76,6 +78,7 @@ export class Mixer {
     let filled = 0;
     while (filled < FRAME_BYTES && this.clips.length > 0) {
       const clip = this.clips[0]!;
+      if (clip.offset === 0) this.onClipStart?.(clip.id);
       const n = Math.min(clip.pcm.length - clip.offset, FRAME_BYTES - filled);
       clip.pcm.copy(out, filled, clip.offset, clip.offset + n);
       clip.offset += n;

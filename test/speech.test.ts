@@ -129,7 +129,7 @@ describe('the speech module', () => {
       provides: ['voice'],
       needs: [],
       start: async (ctx) =>
-        ctx.services.provide('voice', { channelId: null, ownerChannel: () => null, join: async () => false, leave: () => {}, setOutput: (s) => (output = s) }),
+        ctx.services.provide('voice', { channelId: null, ownerChannel: () => null, join: async () => false, leave: () => {}, setOutput: (s) => (output = s), calls: () => [] }),
       stop: async () => {},
     };
     const k = new Kernel({ config: {}, dataRoot: mkdtempSync(join(tmpdir(), 'speech-')) });

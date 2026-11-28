@@ -17,6 +17,8 @@ export class Take implements SpeechTake {
   private heldPcm: { l: Line; pcm: Buffer }[] | null;
   private cancelled = false;
   firstAudioAt = 0;
+  firstSynthMs = 0;
+  firstSentAt = 0;
 
   constructor(
     private readonly synth: (line: SpeechLine) => Promise<TtsClip | null>,
@@ -43,7 +45,12 @@ export class Take implements SpeechTake {
     const wait = this.synths[this.ls.length - 1 - (this.opts.lookahead ?? 2)];
     if (wait) await wait;
     if (this.cancelled) return;
-    const clip = this.synth(line);
+    const t0 = this.now();
+    const first = this.ls.length === 1;
+    const clip = this.synth(line).then((c) => {
+      if (first) this.firstSynthMs = Math.round(this.now() - t0);
+      return c;
+    });
     // synthesis starts now; sentences go into the queue in order
     this.chain = this.chain.then(async () => {
       const c = await clip;
@@ -97,6 +104,10 @@ export class Take implements SpeechTake {
 /** The speech service over a mixer and a synthesizer; the module wires it to tts and voice. */
 export function createSpeech(mixer: Mixer, synth: (line: SpeechLine) => Promise<TtsClip>, log: (msg: string) => void, now: () => number = () => performance.now()): SpeechService {
   const byClip = new Map<number, { take: Take; line: Line }>();
+  mixer.onClipStart = (id) => {
+    const hit = byClip.get(id);
+    if (hit && !hit.take.firstSentAt) hit.take.firstSentAt = now();
+  };
   mixer.onClipDone = (id) => {
     const hit = byClip.get(id);
     if (!hit) return;
