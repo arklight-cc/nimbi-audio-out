@@ -1,4 +1,4 @@
-import type { ModuleContext, NimbiModule, SpeechLine, SpeechLineState, SpeechService, SpeechTake, SpeechTakeOptions, TtsClip, TtsService } from '@arklight/nimbi-kernel';
+import type { FrameSource, ModuleContext, NimbiModule, SpeechLine, SpeechLineState, SpeechService, SpeechTake, SpeechTakeOptions, TtsClip, TtsService } from '@arklight/nimbi-kernel';
 import { CHANNELS, Mixer, RATE } from './mixer.ts';
 
 /** Silence in the mixer's format. */
@@ -101,6 +101,48 @@ export class Take implements SpeechTake {
   }
 }
 
+/** The RMS of a 16-bit frame, 0 to 1. */
+export function frameLevel(frame: Buffer): number {
+  let sum = 0;
+  const n = frame.length >> 1;
+  for (let i = 0; i < n; i++) {
+    const v = frame.readInt16LE(i * 2) / 32768;
+    sum += v * v;
+  }
+  return n ? Math.sqrt(sum / n) : 0;
+}
+
+/**
+ * The mixer as the voice driver's source, telling how loud it is: at the first frame of a sound, then the loudest
+ * of every `every` frames (60 ms), and 0 once when the sound stops.
+ */
+export function levelSource(mixer: FrameSource, onLevel: (level: number) => void, every = 3): FrameSource {
+  let n = 0;
+  let peak = 0;
+  let sounding = false;
+  return {
+    nextFrame: () => {
+      const f = mixer.nextFrame();
+      if (!f) {
+        if (sounding) onLevel(0);
+        sounding = false;
+        n = 0;
+        peak = 0;
+        return f;
+      }
+      peak = Math.max(peak, frameLevel(f));
+      // the first frame of a sound at once (the mouth opens with it), then every few
+      if (!sounding || ++n >= every) {
+        sounding = true;
+        onLevel(Math.round(peak * 1000) / 1000);
+        n = 0;
+        peak = 0;
+      }
+      return f;
+    },
+  };
+}
+
 /** The speech service over a mixer and a synthesizer; the module wires it to tts and voice. */
 export function createSpeech(mixer: Mixer, synth: (line: SpeechLine) => Promise<TtsClip>, log: (msg: string) => void, now: () => number = () => performance.now()): SpeechService {
   const byClip = new Map<number, { take: Take; line: Line }>();
@@ -171,7 +213,9 @@ export class SpeechModule implements NimbiModule {
       },
     };
     ctx.services.provide('speech', service);
-    if (ctx.services.has('voice')) ctx.services.get('voice').setOutput(this.mixer);
+    // what the voice driver plays, with how loud it is for a body's mouth (speech.level)
+    const out = levelSource(this.mixer, (level) => ctx.bus.emit('speech.level', { level }));
+    if (ctx.services.has('voice')) ctx.services.get('voice').setOutput(out);
     else ctx.log.info('speech: no voice driver, nothing is heard');
 
     ctx.commands.register({

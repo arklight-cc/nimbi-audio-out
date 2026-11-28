@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Kernel, type FrameSource, type NimbiModule, type SpeechLine, type TtsClip, type TtsRequest } from '@arklight/nimbi-kernel';
 import { describe, expect, it } from 'vitest';
-import { createSpeech, FRAME_BYTES, Mixer, SpeechModule } from '../src/index.ts';
+import { createSpeech, FRAME_BYTES, frameLevel, levelSource, Mixer, SpeechModule } from '../src/index.ts';
 
 const flush = () => new Promise((r) => setImmediate(r));
 /** n frames (20 ms each) of sound. */
@@ -119,6 +119,23 @@ describe('a take', () => {
   });
 });
 
+describe('how loud for the mouth', () => {
+  it('the RMS of a frame, the loudest of three, 0 once at the end', () => {
+    const f = (v: number) => {
+      const b = Buffer.alloc(8);
+      for (let i = 0; i < 4; i++) b.writeInt16LE(v, i * 2);
+      return b;
+    };
+    expect(frameLevel(f(16384))).toBeCloseTo(0.5);
+    expect(frameLevel(f(0))).toBe(0);
+    const frames = [f(0), f(16384), f(0), f(8192), null, null];
+    const levels: number[] = [];
+    const src = levelSource({ nextFrame: () => frames.shift() ?? null }, (l) => levels.push(l));
+    for (let i = 0; i < 6; i++) src.nextFrame();
+    expect(levels).toEqual([0, 0.5, 0]); // the first frame at once, then the loudest of the next three
+  });
+});
+
 describe('the speech module', () => {
   it('plays through the voice driver and synthesizes with the move and style', async () => {
     const reqs: TtsRequest[] = [];
@@ -139,8 +156,13 @@ describe('the speech module', () => {
     await take.add({ text: 'hi', move: 'tease', style: { speed: 1.2 } });
     await take.settled();
     expect(reqs).toEqual([{ text: 'hi', move: 'tease', style: { speed: 1.2 } }]);
+    const levels: number[] = [];
+    k.bus.on('speech.level', (e) => void levels.push(e.level));
     expect(output!.nextFrame()).not.toBeNull();
+    while (output!.nextFrame()) { /* to the end */ }
     expect(take.lines[0]!.done).toBe(true);
+    expect(levels.length).toBeGreaterThan(1);
+    expect(levels.at(-1)).toBe(0); // and 0 once it stops
     await k.stop();
   });
 
