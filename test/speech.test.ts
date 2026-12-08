@@ -137,14 +137,23 @@ describe('how loud for the mouth', () => {
 });
 
 describe('the speech module', () => {
+  it('without speech synthesis there is no speaking aloud, and the core still starts', async () => {
+    const k = new Kernel({ config: {}, dataRoot: mkdtempSync(join(tmpdir(), 'speech-')) });
+    k.add(new SpeechModule());
+    await k.start();
+    expect(k.services.has('speech')).toBe(false);
+    expect(k.status()).toEqual([{ id: 'speech', state: 'running' }]);
+    expect(k.logs.recent().some((r) => r.msg.startsWith('speaking aloud is off'))).toBe(true);
+    await k.stop();
+  });
+
   it('plays through the voice driver and synthesizes with the move and style', async () => {
     const reqs: TtsRequest[] = [];
     let output: FrameSource | null = null;
-    const tts: NimbiModule = { id: 'tts', provides: ['tts'], needs: [], start: async (ctx) => ctx.services.provide('tts', { name: 'fake', synth: async (r) => (reqs.push(r), clip(1)), listVoices: async () => [] }), stop: async () => {} };
+    const tts: NimbiModule = { id: 'tts', provides: ['tts'], start: async (ctx) => ctx.services.provide('tts', { name: 'fake', synth: async (r) => (reqs.push(r), clip(1)), listVoices: async () => [] }), stop: async () => {} };
     const voice: NimbiModule = {
       id: 'voice',
       provides: ['voice'],
-      needs: [],
       start: async (ctx) =>
         ctx.services.provide('voice', { channelId: null, ownerChannel: () => null, join: async () => false, leave: () => {}, setOutput: (s) => (output = s), calls: () => [] }),
       stop: async () => {},
@@ -172,7 +181,6 @@ describe('the speech module', () => {
     const tts: NimbiModule = {
       id: 'tts',
       provides: ['tts'],
-      needs: [],
       start: async (ctx) =>
         ctx.services.provide('tts', {
           name: 'fake',
