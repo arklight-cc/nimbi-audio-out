@@ -182,6 +182,13 @@ export function createSpeech(mixer: Mixer, synth: (line: SpeechLine) => Promise<
   };
 }
 
+/** Speech synthesis that makes silence: what the mouth uses when no module provides tts. */
+const MUTE: TtsService = {
+  name: 'none',
+  synth: async () => ({ pcm48kStereo: Buffer.alloc(0), durationMs: 0 }),
+  listVoices: async () => [],
+};
+
 /**
  * The mouth: provides `speech`. Sentences go through tts into the mixer, and the mixer is what the voice
  * driver plays. It decides nothing about what to say or when to stop.
@@ -189,12 +196,15 @@ export function createSpeech(mixer: Mixer, synth: (line: SpeechLine) => Promise<
 export class SpeechModule implements NimbiModule {
   readonly id = 'speech';
   readonly provides = ['speech'];
-  readonly needs = ['tts'];
-  readonly wants = ['voice'];
+  readonly needs = [];
+  // speech synthesis when there is one: without it (none set, as in a new character) she says nothing aloud, and
+  // everything else still runs (a character to text with)
+  readonly wants = ['tts', 'voice'];
   readonly mixer = new Mixer();
 
   async start(ctx: ModuleContext): Promise<void> {
-    const tts: TtsService = ctx.services.get('tts');
+    const tts: TtsService = ctx.services.has('tts') ? ctx.services.get('tts') : MUTE;
+    if (tts === MUTE) ctx.log.warn('speaking aloud is off: no speech synthesis (set tts in the config)');
     const synth = (l: SpeechLine) => tts.synth({ text: l.text, move: l.move, style: l.style });
     const speech = createSpeech(this.mixer, synth, (m) => ctx.log.warn(m));
     // what say is still synthesizing is not played once everything was stopped
