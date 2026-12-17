@@ -1,5 +1,7 @@
 import type { FrameSource, ModuleContext, NimbiModule, SpeechLine, SpeechLineState, SpeechService, SpeechTake, SpeechTakeOptions, TtsClip, TtsService } from '@arklight/nimbi-kernel';
+import { join } from 'node:path';
 import { CHANNELS, Mixer, RATE } from './mixer.ts';
+import { CallRecorder } from './recorder.ts';
 
 /** Silence in the mixer's format. */
 export const silence = (ms: number) => Buffer.alloc(Math.round((RATE * ms) / 1000) * CHANNELS * 2);
@@ -219,7 +221,29 @@ export class SpeechModule implements NimbiModule {
     };
     ctx.services.provide('speech', service);
     // what the voice driver plays, with how loud it is for a body's mouth (speech.level)
-    const out = levelSource(this.mixer, (level) => ctx.bus.emit('speech.level', { level }));
+    const level = levelSource(this.mixer, (level) => ctx.bus.emit('speech.level', { level }));
+    // a call recording, when on: her frames as they go out, the owner's voice as it comes in
+    let rec: CallRecorder | null = null;
+    const out: FrameSource = {
+      nextFrame: () => {
+        const f = level.nextFrame();
+        if (f && rec && !rec.full) rec.her(f, performance.now());
+        return f;
+      },
+    };
+    ctx.bus.on('voice.audio', ({ samples, at }) => {
+      if (rec && !rec.full) rec.owner(samples, at);
+    });
+    const recDir = join(ctx.dataDir, 'recordings');
+    const finish = () => {
+      if (!rec) return '';
+      const r = rec;
+      rec = null;
+      const path = r.save(recDir);
+      ctx.log.info(`call recording saved (${Math.round(r.seconds)} s): ${path}`);
+      return path;
+    };
+    ctx.bus.on('voice.left', () => void finish());
     if (ctx.services.has('voice')) ctx.services.get('voice').setOutput(out);
     else ctx.log.info('speech: no voice driver, nothing is heard');
 
@@ -242,6 +266,26 @@ export class SpeechModule implements NimbiModule {
           this.mixer.push(clip.pcm48kStereo);
           out(`synthesis ${Math.round(performance.now() - t0)} ms, sound ${Math.round(clip.durationMs)} ms`);
         }
+      },
+    });
+    ctx.commands.register({
+      name: 'rec',
+      usage: 'rec start|stop|status',
+      summary: 'record the call: the owner on the left, her on the right (for measuring turn-taking; saved in the data folder)',
+      permission: 'control',
+      run: ({ args, out }) => {
+        const what = args[0] ?? 'status';
+        if (what === 'start') {
+          if (rec) return void out(`already recording (${Math.round(rec.seconds)} s)`);
+          rec = new CallRecorder(performance.now());
+          ctx.log.info('call recording started');
+          out(`recording; stops at "rec stop", when she leaves the call, or after ${rec.maxSec / 60} minutes`);
+        } else if (what === 'stop') {
+          if (!rec) return void out('not recording');
+          out(`saved: ${finish()}`);
+        } else if (what === 'status') {
+          out(rec ? `recording, ${Math.round(rec.seconds)} s${rec.full ? ' (full: rec stop to save)' : ''}` : 'not recording');
+        } else throw new Error(`rec wants start, stop or status, got "${what}"`);
       },
     });
     ctx.commands.register({
