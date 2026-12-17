@@ -1,7 +1,7 @@
 import type { FrameSource, ModuleContext, NimbiModule, SpeechLine, SpeechLineState, SpeechService, SpeechTake, SpeechTakeOptions, TtsClip, TtsService } from '@arklight/nimbi-kernel';
 import { join } from 'node:path';
 import { CHANNELS, Mixer, RATE } from './mixer.ts';
-import { CallRecorder } from './recorder.ts';
+import { CallRecorder, toMono16k } from './recorder.ts';
 
 /** Silence in the mixer's format. */
 export const silence = (ms: number) => Buffer.alloc(Math.round((RATE * ms) / 1000) * CHANNELS * 2);
@@ -222,12 +222,17 @@ export class SpeechModule implements NimbiModule {
     ctx.services.provide('speech', service);
     // what the voice driver plays, with how loud it is for a body's mouth (speech.level)
     const level = levelSource(this.mixer, (level) => ctx.bus.emit('speech.level', { level }));
-    // a call recording, when on: her frames as they go out, the owner's voice as it comes in
+    // her voice as it goes out (speech.audio, for turn-taking models), and a call recording when on
     let rec: CallRecorder | null = null;
     const out: FrameSource = {
       nextFrame: () => {
         const f = level.nextFrame();
-        if (f && rec && !rec.full) rec.her(f, performance.now());
+        if (f) {
+          const at = performance.now();
+          const mono = toMono16k(f);
+          ctx.bus.emit('speech.audio', { samples: mono, at });
+          if (rec && !rec.full) rec.her(mono, at);
+        }
         return f;
       },
     };

@@ -49,16 +49,8 @@ export class CallRecorder {
   }
 
   /** Her voice: one frame as the driver plays it (48 kHz stereo 16-bit); at: when it was taken. */
-  her(frame: Buffer, at: number): void {
-    const step = RATE / REC_RATE;
-    const frames = frame.length / (CHANNELS * 2);
-    const out = new Float32Array(Math.floor(frames / step));
-    for (let i = 0; i < out.length; i++) {
-      let sum = 0;
-      for (let k = 0; k < step; k++) for (let c = 0; c < CHANNELS; c++) sum += frame.readInt16LE(((i * step + k) * CHANNELS + c) * 2);
-      out[i] = sum / (step * CHANNELS * 32768);
-    }
-    this.put(1, out, at);
+  her(frame: Buffer | Float32Array, at: number): void {
+    this.put(1, frame instanceof Float32Array ? frame : toMono16k(frame), at);
   }
 
   /** The recording as a WAV file (16 kHz, 16-bit, stereo). */
@@ -93,4 +85,17 @@ export class CallRecorder {
     writeFileSync(path, this.wav());
     return path;
   }
+}
+
+/** A frame in the mixer's format (48 kHz stereo 16-bit) as 16 kHz mono in -1..1 (averaged, no filter). */
+export function toMono16k(frame: Buffer): Float32Array {
+  const step = RATE / REC_RATE;
+  const frames = frame.length / (CHANNELS * 2);
+  const out = new Float32Array(Math.floor(frames / step));
+  for (let i = 0; i < out.length; i++) {
+    let sum = 0;
+    for (let k = 0; k < step; k++) for (let c = 0; c < CHANNELS; c++) sum += frame.readInt16LE(((i * step + k) * CHANNELS + c) * 2);
+    out[i] = sum / (step * CHANNELS * 32768);
+  }
+  return out;
 }
