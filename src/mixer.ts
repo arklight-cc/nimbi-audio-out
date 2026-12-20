@@ -43,6 +43,12 @@ export class Mixer {
     return bytesToMs(this.clips.reduce((n, c) => n + c.pcm.length - c.offset, 0));
   }
 
+  /** What is left of the sentence playing now (0 when nothing is queued). */
+  get currentLeftMs(): number {
+    const c = this.clips[0];
+    return c ? bytesToMs(c.pcm.length - c.offset) : 0;
+  }
+
   /** The current gain (1 is normal). */
   get currentGain(): number {
     return this.gain;

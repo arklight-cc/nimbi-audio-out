@@ -218,3 +218,52 @@ describe('the speech module', () => {
     await k.stop();
   });
 });
+
+describe('her sentences before they are heard', () => {
+  it('tells each sentence as it is queued, with when it is due to start', async () => {
+    const m = new Mixer();
+    const s = slowSynth();
+    let t = 1000;
+    const queued: { bytes: number; startsAt: number }[] = [];
+    const speech = createSpeech(m, s.synth, () => {}, () => t, { queued: (pcm, startsAt) => queued.push({ bytes: pcm.length, startsAt }) });
+    const take = speech.take();
+    void take.add({ text: 'a' });
+    void take.add({ text: 'b' });
+    await s.finish('a', 5); // 100 ms
+    await s.finish('b', 3);
+    await take.settled();
+    expect(queued).toEqual([
+      { bytes: FRAME_BYTES * 5, startsAt: 1000 },
+      { bytes: FRAME_BYTES * 3, startsAt: 1100 }, // after a
+    ]);
+    t = 1040;
+    m.nextFrame(); // 20 ms of a played
+    await take.add({ text: 'c' });
+    await s.finish('c', 1);
+    await take.settled();
+    expect(queued[2]!.startsAt).toBe(1040 + 80 + 60);
+  });
+
+  it('tells where queued sound stops playing', async () => {
+    const m = new Mixer();
+    const s = slowSynth();
+    const t = 500;
+    const cuts: number[] = [];
+    const speech = createSpeech(m, s.synth, () => {}, () => t, { cut: (at) => cuts.push(at) });
+    const take = speech.take();
+    void take.add({ text: 'a' });
+    void take.add({ text: 'b' });
+    await s.finish('a', 5);
+    await s.finish('b', 5);
+    await take.settled();
+    m.nextFrame();
+    speech.finishCurrent(); // b dropped: from the end of a (80 ms left)
+    expect(cuts).toEqual([580]);
+    speech.finishCurrent(); // nothing after a: nothing to tell
+    expect(cuts).toEqual([580]);
+    speech.clear();
+    expect(cuts).toEqual([580, 500]);
+    speech.clear(); // already quiet
+    expect(cuts).toEqual([580, 500]);
+  });
+});

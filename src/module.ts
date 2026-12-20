@@ -145,8 +145,16 @@ export function levelSource(mixer: FrameSource, onLevel: (level: number) => void
   };
 }
 
+/** What createSpeech tells as sound goes into the queue and is dropped from it (the module sends them as speech.queued and speech.cut). */
+export type SpeechWatch = {
+  /** A sentence went into the queue: its sound, and when it is due to start (now plus what is queued ahead). */
+  queued?: (pcm48kStereo: Buffer, startsAt: number) => void;
+  /** Queued sound from at on will not play. */
+  cut?: (at: number) => void;
+};
+
 /** The speech service over a mixer and a synthesizer; the module wires it to tts and voice. */
-export function createSpeech(mixer: Mixer, synth: (line: SpeechLine) => Promise<TtsClip>, log: (msg: string) => void, now: () => number = () => performance.now()): SpeechService {
+export function createSpeech(mixer: Mixer, synth: (line: SpeechLine) => Promise<TtsClip>, log: (msg: string) => void, now: () => number = () => performance.now(), watch: SpeechWatch = {}): SpeechService {
   const byClip = new Map<number, { take: Take; line: Line }>();
   mixer.onClipStart = (id) => {
     const hit = byClip.get(id);
@@ -164,7 +172,9 @@ export function createSpeech(mixer: Mixer, synth: (line: SpeechLine) => Promise<
       return null;
     });
   const play = (pcm: Buffer, take: Take, line: Line) => {
+    const startsAt = now() + mixer.queuedMs;
     byClip.set(mixer.push(pcm), { take, line });
+    watch.queued?.(pcm, startsAt);
   };
   return {
     get playing() {
@@ -176,10 +186,17 @@ export function createSpeech(mixer: Mixer, synth: (line: SpeechLine) => Promise<
       }),
     duck: (db, rampMs) => mixer.duck(db, rampMs),
     restore: (rampMs) => mixer.restore(rampMs),
-    finishCurrent: () => mixer.finishCurrent(),
+    finishCurrent: () => {
+      const dropping = mixer.queuedMs > mixer.currentLeftMs;
+      const at = now() + mixer.currentLeftMs;
+      mixer.finishCurrent();
+      if (dropping) watch.cut?.(at);
+    },
     clear: () => {
+      const dropping = mixer.playing;
       mixer.clear();
       byClip.clear();
+      if (dropping) watch.cut?.(now());
     },
   };
 }
@@ -203,7 +220,15 @@ export class SpeechModule implements NimbiModule {
     }
     const tts: TtsService = ctx.services.get('tts');
     const synth = (l: SpeechLine) => tts.synth({ text: l.text, move: l.move, style: l.style });
-    const speech = createSpeech(this.mixer, synth, (m) => ctx.log.warn(m));
+    // her sentences before they are heard, for listeners that work ahead (a motion model)
+    const watch: SpeechWatch = {
+      queued: (pcm, startsAt) => {
+        const samples = toMono16k(pcm);
+        ctx.bus.emit('speech.queued', { samples, startsAt, durationMs: (samples.length / 16_000) * 1000 });
+      },
+      cut: (at) => ctx.bus.emit('speech.cut', { at }),
+    };
+    const speech = createSpeech(this.mixer, synth, (m) => ctx.log.warn(m), undefined, watch);
     // what say is still synthesizing is not played once everything was stopped
     let cleared = 0;
     const service: SpeechService = {
@@ -268,7 +293,9 @@ export class SpeechModule implements NimbiModule {
           const t0 = performance.now();
           const clip = await tts.synth({ text });
           if (epoch !== cleared) return void out('(stopped)');
+          const startsAt = performance.now() + this.mixer.queuedMs;
           this.mixer.push(clip.pcm48kStereo);
+          watch.queued?.(clip.pcm48kStereo, startsAt);
           out(`synthesis ${Math.round(performance.now() - t0)} ms, sound ${Math.round(clip.durationMs)} ms`);
         }
       },
